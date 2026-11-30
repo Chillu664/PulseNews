@@ -264,8 +264,10 @@ async function handleAuthRequest(request, response, pathname) {
   }
   if (pathname === '/api/auth/logout' && request.method === 'POST') {
     const token = getSessionToken(request);
-    const tokenHash = crypto.createHash('sha256').update(token).digest('hex');
-    appData.sessions = appData.sessions.filter((session) => session.tokenHash !== tokenHash);
+    if (token) {
+      const tokenHash = crypto.createHash('sha256').update(token).digest('hex');
+      appData.sessions = appData.sessions.filter((session) => session.tokenHash !== tokenHash);
+    }
     await saveAppData();
     clearSessionCookie(response, request);
     sendJson(response, 200, { user: null });
@@ -278,6 +280,10 @@ async function handleAuthRequest(request, response, pathname) {
   const password = typeof body.password === 'string' ? body.password : '';
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 254) {
     sendJson(response, 400, { error: 'Enter a valid email address.' });
+    return true;
+  }
+  if (password.length < 8 || password.length > 128) {
+    sendJson(response, 400, { error: 'Password must be between 8 and 128 characters.' });
     return true;
   }
   if (pathname.endsWith('/signup')) {
