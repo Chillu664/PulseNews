@@ -42,6 +42,60 @@ searchToggle.addEventListener('click', () => {
   setSearchOpen(searchToggle.getAttribute('aria-expanded') !== 'true');
 });
 
+function normalizeSearchText(value) {
+  return value.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]+/g, ' ').trim();
+}
+
+function isCloseSearchWord(queryWord, textWord) {
+  if (queryWord.length < 3) return false;
+  if (textWord.includes(queryWord) || queryWord.includes(textWord)) return true;
+  if (Math.abs(queryWord.length - textWord.length) > 1) return false;
+  if (queryWord.length === textWord.length) {
+    for (let index = 0; index < queryWord.length - 1; index += 1) {
+      if (queryWord[index] === textWord[index + 1] &&
+        queryWord[index + 1] === textWord[index]) {
+        const swapped = textWord.slice(0, index) + textWord[index + 1] +
+          textWord[index] + textWord.slice(index + 2);
+        if (swapped === queryWord) return true;
+      }
+    }
+  }
+
+  let differences = 0;
+  let left = 0;
+  let right = 0;
+  while (left < queryWord.length && right < textWord.length) {
+    if (queryWord[left] === textWord[right]) {
+      left += 1;
+      right += 1;
+    } else {
+      differences += 1;
+      if (queryWord.length === textWord.length) {
+        left += 1;
+        right += 1;
+      } else if (queryWord.length > textWord.length) {
+        left += 1;
+      } else {
+        right += 1;
+      }
+    }
+    if (differences > 1) return false;
+  }
+  differences += (queryWord.length - left) + (textWord.length - right);
+  return differences <= 1;
+}
+
+function matchesSearchQuery(searchableText, query) {
+  const normalizedText = normalizeSearchText(searchableText);
+  const normalizedQuery = normalizeSearchText(query);
+  if (!normalizedQuery) return true;
+  if (normalizedText.includes(normalizedQuery)) return true;
+
+  const textWords = normalizedText.split(' ');
+  return normalizedQuery.split(' ').every((queryWord) =>
+    textWords.some((textWord) => isCloseSearchWord(queryWord, textWord)));
+}
+
 function filterStories() {
   const query = searchInput.value.trim().toLowerCase();
   const stories = [...document.querySelectorAll('.story')];
@@ -49,7 +103,7 @@ function filterStories() {
 
   stories.forEach((story) => {
     const searchableText = `${story.textContent} ${story.dataset.search || ''}`.toLowerCase();
-    const matches = !query || searchableText.includes(query);
+    const matches = matchesSearchQuery(searchableText, query);
     story.hidden = !matches;
     if (matches) visibleArticleIds.add(story.dataset.articleId || searchableText);
   });
