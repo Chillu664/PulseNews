@@ -55,6 +55,10 @@ let saveAppDataInProgress = Promise.resolve();
 let appDataLoaded = false;
 let appDataLoading = null;
 let supportEmailTransport = null;
+const searchCache = new Map();
+const searchInProgress = new Map();
+const SEARCH_CACHE_TTL_MS = 5 * 60_000;
+const SEARCH_CACHE_LIMIT = 50;
 
 function getSupportEmailConfig() {
   const user = process.env.GMAIL_USER?.trim().toLowerCase();
@@ -769,6 +773,36 @@ async function getNews() {
   return refreshInProgress;
 }
 
+async function searchNews(query) {
+  const cacheKey = query.toLowerCase();
+  const cachedResult = searchCache.get(cacheKey);
+  if (cachedResult && cachedResult.expiresAt > Date.now()) return cachedResult.data;
+  if (searchInProgress.has(cacheKey)) return searchInProgress.get(cacheKey);
+
+  const feed = { id: 'search', label: 'Search', rssQuery: query, bingQuery: query, country: 'gh' };
+  const searchRequest = (async () => {
+    let result;
+    try {
+      result = await fetchRssArticlesWithRetry(createBingRssUrl(feed), feed, 'Bing News RSS');
+    } catch (error) {
+      console.warn(`Bing News search failed; trying Google News RSS: ${error.message}`);
+      result = await fetchRssArticlesWithRetry(createRssUrl(feed), feed, 'Google News RSS');
+    }
+
+    const data = {
+      provider: result.provider,
+      articles: result.articles.slice(0, 10)
+    };
+    if (searchCache.size >= SEARCH_CACHE_LIMIT) {
+      searchCache.delete(searchCache.keys().next().value);
+    }
+    searchCache.set(cacheKey, { data, expiresAt: Date.now() + SEARCH_CACHE_TTL_MS });
+    return data;
+  })().finally(() => searchInProgress.delete(cacheKey));
+  searchInProgress.set(cacheKey, searchRequest);
+  return searchRequest;
+}
+
 const publicFiles = new Map([
   ['/', ['index.html', 'text/html; charset=utf-8']],
   ['/index.html', ['index.html', 'text/html; charset=utf-8']],
@@ -979,6 +1013,21 @@ const server = http.createServer(async (request, response) => {
   if (request.method !== 'GET') {
     response.writeHead(405, { Allow: 'GET' });
     response.end('Method not allowed');
+    return;
+  }
+
+  if (url.pathname === '/api/search') {
+    const query = (url.searchParams.get('q') || '').trim().replace(/\s+/g, ' ');
+    if (query.length < 2 || query.length > 100) {
+      sendJson(response, 400, { error: 'Search terms must be between 2 and 100 characters.' });
+      return;
+    }
+    try {
+      sendJson(response, 200, await searchNews(query));
+    } catch (error) {
+      console.error(`News search failed: ${error.message}`);
+      sendJson(response, 503, { error: 'News search is temporarily unavailable. Please try again.' });
+    }
     return;
   }
 

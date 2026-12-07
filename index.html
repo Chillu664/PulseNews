@@ -5,9 +5,12 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#09110f">
   <meta name="description" content="PulseNews brings live Ghana, world, business, sports and technology news together in one focused edition.">
+  <meta name="application-name" content="PulseNews">
+  <link rel="canonical" href="https://pulsenews-phwt.onrender.com/">
   <meta property="og:type" content="website">
   <meta property="og:title" content="PulseNews — Ghana and the world, in focus">
   <meta property="og:description" content="Live Ghana and international headlines, updated throughout the day.">
+  <meta property="og:url" content="https://pulsenews-phwt.onrender.com/">
   <meta name="twitter:card" content="summary_large_image">
   <title>PulseNews — Ghana and the world, in focus</title>
   <link rel="stylesheet" href="styles.css">
@@ -19,7 +22,7 @@
   <div class="edition-bar">
     <div class="container edition-inner">
       <p>Accra <span class="edition-divider">/</span> English edition</p>
-      <p class="demo-note"><span class="live-indicator"></span> LIVE NEWS · AUTOMATIC UPDATES</p>
+      <p class="live-note"><span class="live-indicator"></span> LIVE NEWS · AUTOMATIC UPDATES</p>
       <p id="today-date">Ghana edition</p>
     </div>
   </div>
@@ -54,11 +57,16 @@
         <label class="sr-only" for="news-search">Search news</label>
         <input id="news-search" type="search" placeholder="Search headlines, topics and sections" aria-describedby="search-status" autocomplete="off">
         <button type="button" id="clear-search">Clear</button>
-        <span class="search-hint">Search live headlines</span>
+        <span class="search-hint">Search all news sources</span>
       </div>
     </div>
   </header>
   <p class="container search-status" id="search-status" aria-live="polite" hidden></p>
+  <section class="container search-results" id="search-results" aria-labelledby="search-results-title" hidden>
+    <h2 id="search-results-title">Search results</h2>
+    <p id="search-results-status" role="status" aria-live="polite"></p>
+    <div class="search-results-list" id="search-results-list"></div>
+  </section>
 
   <main id="main">
     <section class="breaking-bar" aria-label="Latest headline">
@@ -139,10 +147,10 @@
 
   <footer class="site-footer" id="about">
     <div class="container footer-main">
-      <div class="footer-about"><a class="brand footer-brand" href="#home"><span class="brand-pulse">P</span><span>Pulse<span class="brand-accent">News</span></span></a><p>Independent perspectives on Ghana and the world. Headlines link to their original publishers.</p><a class="footer-contact" href="/support">Contact the newsroom <span aria-hidden="true">→</span></a></div>
+      <div class="footer-about"><a class="brand footer-brand" href="#home"><span class="brand-pulse">P</span><span>Pulse<span class="brand-accent">News</span></span></a><p>Live Ghana and international headlines, with direct links to their original publishers.</p><a class="footer-contact" href="/support">Contact the newsroom <span aria-hidden="true">→</span></a></div>
       <div class="footer-column"><h2>Sections</h2><a href="#ghana">Ghana</a><a href="#world">World</a><a href="#business">Business</a><a href="#sports">Sports</a><a href="#technology">Technology</a></div>
-      <div class="footer-column"><h2>PulseNews</h2><a href="#about">About us</a><a href="#about">Editorial principles</a><a href="/support">Support</a><a href="/donate">Donate</a><a href="/account">Sign in / Sign up</a></div>
-      <div class="footer-column footer-social"><h2>Follow PulseNews</h2><span>Instagram <small>Coming soon</small></span><span>LinkedIn <small>Coming soon</small></span><span>YouTube <small>Coming soon</small></span></div>
+      <div class="footer-column"><h2>PulseNews</h2><a href="#about">About us</a><a href="#latest">Live updates</a><a href="/support">Support</a><a href="/donate">Donate</a><a href="/account">Sign in / Sign up</a></div>
+      <div class="footer-column"><h2>Get in touch</h2><a href="/support">Report a problem</a><a href="/support">Ask a question</a><a href="/donate">Support our work</a></div>
     </div>
     <div class="container footer-bottom"><span>© <span id="year"></span> PulseNews. All rights reserved.</span><span>News via public RSS · Headlines link to publishers.</span></div>
   </footer>

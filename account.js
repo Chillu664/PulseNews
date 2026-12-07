@@ -4,6 +4,9 @@ const configuredApiBaseUrl = typeof window.PULSENEWS_API_BASE_URL === 'string'
 const localServerMode = ['localhost', '127.0.0.1'].includes(window.location.hostname);
 const apiBaseUrl = localServerMode ? '' : configuredApiBaseUrl;
 
+const yearElement = document.querySelector('#year');
+if (yearElement) yearElement.textContent = new Date().getFullYear();
+
 async function requestJson(url, options = {}) {
   const requestUrl = apiBaseUrl
     ? `${apiBaseUrl}${url.startsWith('/') ? url : `/${url}`}`

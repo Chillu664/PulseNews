@@ -3,6 +3,9 @@ const searchPanel = document.querySelector('#search-panel');
 const searchInput = document.querySelector('#news-search');
 const clearSearch = document.querySelector('#clear-search');
 const searchStatus = document.querySelector('#search-status');
+const searchResults = document.querySelector('#search-results');
+const searchResultsStatus = document.querySelector('#search-results-status');
+const searchResultsList = document.querySelector('#search-results-list');
 const menuToggle = document.querySelector('.menu-toggle');
 const primaryNav = document.querySelector('#primary-nav');
 const liveHeadlines = document.querySelector('#live-headlines');
@@ -22,6 +25,9 @@ const apiBaseUrl = localServerMode ? '' : configuredApiBaseUrl;
 const directFileMode = window.location.protocol === 'file:' && !apiBaseUrl;
 const refreshEveryMs = 60_000;
 let requestInProgress = false;
+let searchTimeoutId = null;
+let searchController = null;
+let searchRequestId = 0;
 
 function getNewsApiUrl() {
   if (apiBaseUrl) return `${apiBaseUrl}/api/news`;
@@ -29,6 +35,14 @@ function getNewsApiUrl() {
     throw new Error('Deploy PulseNews on Render, then set its service URL in config.js to load live news from this file.');
   }
   return '/api/news';
+}
+
+function getSearchApiUrl() {
+  if (apiBaseUrl) return `${apiBaseUrl}/api/search`;
+  if (window.location.protocol === 'file:') {
+    throw new Error('Deploy PulseNews on Render, then set its service URL in config.js to search news.');
+  }
+  return '/api/search';
 }
 
 function setSearchOpen(open) {
@@ -96,6 +110,89 @@ function matchesSearchQuery(searchableText, query) {
     textWords.some((textWord) => isCloseSearchWord(queryWord, textWord)));
 }
 
+function renderSearchResults(articles) {
+  searchResultsList.replaceChildren();
+  articles.forEach((article) => {
+    const result = document.createElement('article');
+    result.className = 'search-result';
+
+    const category = document.createElement('p');
+    category.className = 'article-category';
+    category.textContent = `${article.categoryLabel || 'News'} · ${article.source || 'News source'}`;
+
+    const heading = document.createElement('h3');
+    const link = document.createElement('a');
+    link.href = safeExternalUrl(article.url) || '#latest';
+    link.target = '_blank';
+    link.rel = 'noopener noreferrer';
+    link.textContent = article.title;
+    heading.append(link);
+    result.append(category, heading);
+
+    if (article.description) {
+      const description = document.createElement('p');
+      description.textContent = article.description;
+      result.append(description);
+    }
+
+    if (article.publishedAt) {
+      const published = document.createElement('span');
+      published.className = 'article-time';
+      published.textContent = formatPublishedAt(article.publishedAt);
+      result.append(published);
+    }
+    searchResultsList.append(result);
+  });
+}
+
+function searchNews(queryValue) {
+  window.clearTimeout(searchTimeoutId);
+  if (searchController) searchController.abort();
+  searchController = null;
+  const requestId = ++searchRequestId;
+  const query = queryValue.trim().replace(/\s+/g, ' ');
+
+  if (!query) {
+    searchResults.hidden = true;
+    searchResultsStatus.textContent = '';
+    searchResultsList.replaceChildren();
+    return;
+  }
+
+  searchResults.hidden = false;
+  searchResultsList.replaceChildren();
+  if (query.length < 2) {
+    searchResultsStatus.textContent = 'Enter at least 2 characters to search all news sources.';
+    return;
+  }
+  searchResultsStatus.textContent = 'Searching all available news sources…';
+
+  searchTimeoutId = window.setTimeout(async () => {
+    const controller = new AbortController();
+    searchController = controller;
+    try {
+      const response = await fetch(`${getSearchApiUrl()}?q=${encodeURIComponent(query)}`, {
+        signal: controller.signal,
+        cache: 'no-store'
+      });
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.error || `Search failed (${response.status}).`);
+      if (requestId !== searchRequestId) return;
+
+      renderSearchResults(result.articles || []);
+      const count = (result.articles || []).length;
+      searchResultsStatus.textContent = count
+        ? `${count} results from ${result.provider || 'news sources'}.`
+        : 'No results found. Try different keywords.';
+    } catch (error) {
+      if (requestId !== searchRequestId || error.name === 'AbortError') return;
+      searchResultsStatus.textContent = error.message || 'News search is temporarily unavailable.';
+    } finally {
+      if (requestId === searchRequestId) searchController = null;
+    }
+  }, 450);
+}
+
 function filterStories() {
   const query = searchInput.value.trim().toLowerCase();
   const stories = [...document.querySelectorAll('.story')];
@@ -113,10 +210,10 @@ function filterStories() {
   if (!query) {
     searchStatus.textContent = '';
   } else if (visibleCount === 0) {
-    searchStatus.textContent = `No headlines match “${searchInput.value.trim()}”. Try another topic.`;
+    searchStatus.textContent = `No current headlines match “${searchInput.value.trim()}”. Searching all available news…`;
   } else {
     const noun = visibleCount === 1 ? 'headline' : 'headlines';
-    searchStatus.textContent = `${visibleCount} ${noun} match “${searchInput.value.trim()}”.`;
+    searchStatus.textContent = `${visibleCount} current ${noun} match “${searchInput.value.trim()}”.`;
   }
 
   const url = new URL(window.location.href);
@@ -469,10 +566,14 @@ async function loadLiveNews() {
   }
 }
 
-searchInput.addEventListener('input', filterStories);
+searchInput.addEventListener('input', () => {
+  filterStories();
+  searchNews(searchInput.value);
+});
 clearSearch.addEventListener('click', () => {
   searchInput.value = '';
   filterStories();
+  searchNews('');
   searchInput.focus();
 });
 
@@ -519,6 +620,7 @@ if (initialSearchQuery) {
   searchInput.value = initialSearchQuery;
   setSearchOpen(true);
   filterStories();
+  searchNews(initialSearchQuery);
 }
 
 document.querySelector('#today-date').textContent = new Intl.DateTimeFormat('en-GH', {
