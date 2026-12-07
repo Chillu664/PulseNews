@@ -50,7 +50,15 @@ const categories = [
 let cachedNews = null;
 let lastFetchAt = 0;
 let refreshInProgress = null;
-let appData = { users: [], sessions: [], supportMessages: [], donations: [] };
+let appData = {
+  users: [],
+  sessions: [],
+  supportMessages: [],
+  donations: [],
+  passwordResetTokens: [],
+  emailVerificationTokens: [],
+  analytics: []
+};
 let saveAppDataInProgress = Promise.resolve();
 let appDataLoaded = false;
 let appDataLoading = null;
@@ -59,6 +67,31 @@ const searchCache = new Map();
 const searchInProgress = new Map();
 const SEARCH_CACHE_TTL_MS = 5 * 60_000;
 const SEARCH_CACHE_LIMIT = 50;
+const rateLimitWindows = new Map();
+const RATE_LIMIT_WINDOW_MS = 60_000;
+
+function applySecurityHeaders(response) {
+  response.setHeader('X-Content-Type-Options', 'nosniff');
+  response.setHeader('X-Frame-Options', 'DENY');
+  response.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+  response.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+  response.setHeader('Cross-Origin-Opener-Policy', 'same-origin');
+  response.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
+  response.setHeader('Strict-Transport-Security', 'max-age=15552000; includeSubDomains');
+}
+
+function isRateLimited(request, scope, limit) {
+  const ip = getRequestIp(request);
+  const key = `${scope}:${ip}`;
+  const now = Date.now();
+  const window = rateLimitWindows.get(key);
+  if (!window || window.expiresAt <= now) {
+    rateLimitWindows.set(key, { count: 1, expiresAt: now + RATE_LIMIT_WINDOW_MS });
+    return false;
+  }
+  window.count += 1;
+  return window.count > limit;
+}
 
 function getSupportEmailConfig() {
   const user = process.env.GMAIL_USER?.trim().toLowerCase();
@@ -152,6 +185,25 @@ async function sendSupportEmail(ticket) {
   });
 }
 
+async function sendAccountEmail(to, subject, text) {
+  const { user, password, recipient } = getSupportEmailConfig();
+  if (!supportEmailTransport) {
+    supportEmailTransport = nodemailer.createTransport({
+      service: 'gmail',
+      auth: { user, pass: password },
+      connectionTimeout: 10_000,
+      greetingTimeout: 10_000,
+      socketTimeout: 20_000
+    });
+  }
+  await supportEmailTransport.sendMail({
+    from: `PulseNews <${user}>`,
+    to,
+    subject,
+    text
+  });
+}
+
 async function loadAppData() {
   if (appDataLoaded) return;
   if (!appDataLoading) {
@@ -162,7 +214,10 @@ async function loadAppData() {
           users: Array.isArray(savedData.users) ? savedData.users : [],
           sessions: Array.isArray(savedData.sessions) ? savedData.sessions : [],
           supportMessages: Array.isArray(savedData.supportMessages) ? savedData.supportMessages : [],
-          donations: Array.isArray(savedData.donations) ? savedData.donations : []
+          donations: Array.isArray(savedData.donations) ? savedData.donations : [],
+          passwordResetTokens: Array.isArray(savedData.passwordResetTokens) ? savedData.passwordResetTokens : [],
+          emailVerificationTokens: Array.isArray(savedData.emailVerificationTokens) ? savedData.emailVerificationTokens : [],
+          analytics: Array.isArray(savedData.analytics) ? savedData.analytics : []
         };
       } catch (error) {
         if (error.code !== 'ENOENT') throw error;
@@ -211,7 +266,7 @@ function getSessionToken(request) {
 }
 
 function publicUser(user) {
-  return { id: user.id, name: user.name, email: user.email };
+  return { id: user.id, name: user.name, email: user.email, emailVerified: Boolean(user.emailVerified) };
 }
 
 function findSessionUser(request) {
@@ -261,6 +316,104 @@ async function readJsonBody(request, maxBytes = 10_000) {
 
 async function handleAuthRequest(request, response, pathname) {
   await loadAppData();
+  if (pathname === '/api/auth/forgot' && request.method === 'POST') {
+    if (isRateLimited(request, 'auth-forgot', 5)) {
+      sendJson(response, 429, { error: 'Too many password reset requests. Please try again later.' });
+      return true;
+    }
+    const body = await readJsonBody(request);
+    const email = typeof body.email === 'string' ? body.email.trim().toLowerCase() : '';
+    const user = appData.users.find((item) => item.email === email);
+    if (user) {
+      const token = crypto.randomBytes(32).toString('base64url');
+      appData.passwordResetTokens = appData.passwordResetTokens
+        .filter((item) => item.expiresAt > Date.now())
+        .filter((item) => item.userId !== user.id)
+        .slice(-200);
+      appData.passwordResetTokens.push({
+        tokenHash: crypto.createHash('sha256').update(token).digest('hex'),
+        userId: user.id,
+        expiresAt: Date.now() + 60 * 60 * 1000
+      });
+      await saveAppData();
+      const publicOrigin = process.env.PUBLIC_APP_URL?.trim().replace(/\/+$/, '') ||
+        'https://pulsenews-phwt.onrender.com';
+      try {
+        await sendAccountEmail(
+          email,
+          'Reset your PulseNews password',
+          `Reset your password using this link:\n\n${publicOrigin}/reset?token=${encodeURIComponent(token)}\n\nThis link expires in one hour.`
+        );
+      } catch (error) {
+        console.error(`Password reset email failed: ${error.message}`);
+      }
+    }
+    sendJson(response, 200, { requested: true });
+    return true;
+  }
+  if (pathname === '/api/auth/reset' && request.method === 'POST') {
+    if (isRateLimited(request, 'auth-reset', 10)) {
+      sendJson(response, 429, { error: 'Too many reset attempts. Please try again later.' });
+      return true;
+    }
+    const body = await readJsonBody(request);
+    const token = typeof body.token === 'string' ? body.token.trim() : '';
+    const password = typeof body.password === 'string' ? body.password : '';
+    if (!token || password.length < 8 || password.length > 128) {
+      sendJson(response, 400, { error: 'Enter a valid reset link and a password between 8 and 128 characters.' });
+      return true;
+    }
+    const tokenHash = crypto.createHash('sha256').update(token).digest('hex');
+    const reset = appData.passwordResetTokens.find((item) =>
+      item.tokenHash === tokenHash && item.expiresAt > Date.now());
+    if (!reset) {
+      sendJson(response, 400, { error: 'This password reset link is invalid or has expired.' });
+      return true;
+    }
+    const user = appData.users.find((item) => item.id === reset.userId);
+    if (!user) {
+      sendJson(response, 400, { error: 'This password reset link is invalid.' });
+      return true;
+    }
+    const salt = crypto.randomBytes(16);
+    const passwordHash = await scrypt(password, salt, 64);
+    user.passwordSalt = salt.toString('hex');
+    user.passwordHash = passwordHash.toString('hex');
+    appData.passwordResetTokens = appData.passwordResetTokens.filter((item) => item.tokenHash !== tokenHash);
+    appData.sessions = appData.sessions.filter((session) => session.userId !== user.id);
+    await saveAppData();
+    sendJson(response, 200, { reset: true });
+    return true;
+  }
+  if (pathname === '/api/auth/verify' && request.method === 'POST') {
+    if (isRateLimited(request, 'auth-verify', 10)) {
+      sendJson(response, 429, { error: 'Too many verification attempts. Please try again later.' });
+      return true;
+    }
+    const body = await readJsonBody(request);
+    const token = typeof body.token === 'string' ? body.token.trim() : '';
+    if (!token) {
+      sendJson(response, 400, { error: 'Enter a valid verification link.' });
+      return true;
+    }
+    const tokenHash = crypto.createHash('sha256').update(token).digest('hex');
+    const verification = appData.emailVerificationTokens.find((item) =>
+      item.tokenHash === tokenHash && item.expiresAt > Date.now());
+    if (!verification) {
+      sendJson(response, 400, { error: 'This verification link is invalid or has expired.' });
+      return true;
+    }
+    const user = appData.users.find((item) => item.id === verification.userId);
+    if (!user) {
+      sendJson(response, 400, { error: 'This verification link is invalid.' });
+      return true;
+    }
+    user.emailVerified = true;
+    appData.emailVerificationTokens = appData.emailVerificationTokens.filter((item) => item.tokenHash !== tokenHash);
+    await saveAppData();
+    sendJson(response, 200, { verified: true });
+    return true;
+  }
   if (pathname === '/api/auth/me' && request.method === 'GET') {
     const user = findSessionUser(request);
     sendJson(response, 200, { user: user ? publicUser(user) : null });
@@ -278,6 +431,10 @@ async function handleAuthRequest(request, response, pathname) {
     return true;
   }
   if (!['/api/auth/signup', '/api/auth/login'].includes(pathname) || request.method !== 'POST') return false;
+  if (isRateLimited(request, pathname.endsWith('/signup') ? 'auth-signup' : 'auth-login', pathname.endsWith('/signup') ? 10 : 20)) {
+    sendJson(response, 429, { error: 'Too many attempts. Please wait a minute and try again.' });
+    return true;
+  }
 
   const body = await readJsonBody(request);
   const email = typeof body.email === 'string' ? body.email.trim().toLowerCase() : '';
@@ -316,10 +473,31 @@ async function handleAuthRequest(request, response, pathname) {
       email,
       passwordSalt: salt.toString('hex'),
       passwordHash: passwordHash.toString('hex'),
+      emailVerified: false,
       createdAt: new Date().toISOString()
     };
     appData.users.push(user);
+    const verificationToken = crypto.randomBytes(32).toString('base64url');
+    appData.emailVerificationTokens = appData.emailVerificationTokens
+      .filter((item) => item.expiresAt > Date.now())
+      .slice(-500);
+    appData.emailVerificationTokens.push({
+      tokenHash: crypto.createHash('sha256').update(verificationToken).digest('hex'),
+      userId: user.id,
+      expiresAt: Date.now() + 24 * 60 * 60 * 1000
+    });
     await createSession(response, request, user);
+    const publicOrigin = process.env.PUBLIC_APP_URL?.trim().replace(/\/+$/, '') ||
+      'https://pulsenews-phwt.onrender.com';
+    try {
+      await sendAccountEmail(
+        email,
+        'Verify your PulseNews account',
+        `Verify your PulseNews account using this link:\n\n${publicOrigin}/verify?token=${encodeURIComponent(verificationToken)}\n\nThis link expires in 24 hours.`
+      );
+    } catch (error) {
+      console.error(`Account verification email failed: ${error.message}`);
+    }
     sendJson(response, 201, { user: publicUser(user) });
     return true;
   }
@@ -812,6 +990,18 @@ const publicFiles = new Map([
   ['/support.html', ['support.html', 'text/html; charset=utf-8']],
   ['/account', ['account.html', 'text/html; charset=utf-8']],
   ['/account.html', ['account.html', 'text/html; charset=utf-8']],
+  ['/reset', ['reset.html', 'text/html; charset=utf-8']],
+  ['/reset.html', ['reset.html', 'text/html; charset=utf-8']],
+  ['/verify', ['verify.html', 'text/html; charset=utf-8']],
+  ['/verify.html', ['verify.html', 'text/html; charset=utf-8']],
+  ['/about', ['policy.html', 'text/html; charset=utf-8']],
+  ['/privacy', ['policy.html', 'text/html; charset=utf-8']],
+  ['/editorial-policy', ['policy.html', 'text/html; charset=utf-8']],
+  ['/corrections', ['policy.html', 'text/html; charset=utf-8']],
+  ['/terms', ['policy.html', 'text/html; charset=utf-8']],
+  ['/robots.txt', ['robots.txt', 'text/plain; charset=utf-8']],
+  ['/sitemap.xml', ['sitemap.xml', 'application/xml; charset=utf-8']],
+  ['/favicon.svg', ['favicon.svg', 'image/svg+xml']],
   ['/styles.css', ['styles.css', 'text/css; charset=utf-8']],
   ['/account.js', ['account.js', 'text/javascript; charset=utf-8']],
   ['/config.js', ['config.js', 'text/javascript; charset=utf-8']],
@@ -839,6 +1029,7 @@ function applyApiCors(request, response) {
 }
 
 const server = http.createServer(async (request, response) => {
+  applySecurityHeaders(response);
   const url = new URL(request.url, `http://${HOST}:${PORT}`);
   if (url.pathname.startsWith('/api/')) {
     applyApiCors(request, response);
@@ -859,7 +1050,19 @@ const server = http.createServer(async (request, response) => {
   }
 
   if (url.pathname === '/healthz' && request.method === 'GET') {
-    sendJson(response, 200, { status: 'ok' });
+    sendJson(response, 200, {
+      status: 'ok',
+      timestamp: new Date().toISOString(),
+      newsCacheAgeSeconds: lastFetchAt ? Math.round((Date.now() - lastFetchAt) / 1000) : null,
+      newsAvailable: Boolean(cachedNews?.articles?.length)
+    });
+    return;
+  }
+  if (url.pathname === '/readyz' && request.method === 'GET') {
+    sendJson(response, cachedNews ? 200 : 503, {
+      status: cachedNews ? 'ready' : 'warming',
+      newsAvailable: Boolean(cachedNews?.articles?.length)
+    });
     return;
   }
 
@@ -872,6 +1075,10 @@ const server = http.createServer(async (request, response) => {
     }
 
     if (url.pathname === '/api/support' && request.method === 'POST') {
+      if (isRateLimited(request, 'support', 5)) {
+        sendJson(response, 429, { error: 'Too many support requests. Please try again later.' });
+        return;
+      }
       await loadAppData();
       const body = await readJsonBody(request);
       const name = typeof body.name === 'string' ? body.name.trim() : '';
@@ -915,14 +1122,19 @@ const server = http.createServer(async (request, response) => {
     }
     if (url.pathname === '/api/donation' && request.method === 'GET') {
       const publicKey = process.env.FLUTTERWAVE_PUBLIC_KEY?.trim() || '';
+      const mtnNumber = process.env.DONATION_MTN_NUMBER?.trim() || '';
       sendJson(response, 200, {
         publicKey,
         enabled: Boolean(publicKey && process.env.FLUTTERWAVE_SECRET_KEY?.trim()),
-        mtnNumber: '+233551539602'
+        mtnNumber
       });
       return;
     }
     if (url.pathname === '/api/donation/init' && request.method === 'POST') {
+      if (isRateLimited(request, 'donation', 10)) {
+        sendJson(response, 429, { error: 'Too many payment attempts. Please try again later.' });
+        return;
+      }
       await loadAppData();
       const body = await readJsonBody(request);
       const amount = Number(body.amount);
@@ -1011,6 +1223,28 @@ const server = http.createServer(async (request, response) => {
   }
 
   if (request.method !== 'GET') {
+    if (url.pathname === '/api/analytics' && request.method === 'POST') {
+      if (isRateLimited(request, 'analytics', 60)) {
+        sendJson(response, 429, { error: 'Too many analytics events.' });
+        return;
+      }
+      await loadAppData();
+      const body = await readJsonBody(request, 2_000);
+      const eventName = typeof body.event === 'string' ? body.event.trim().slice(0, 40) : '';
+      if (!['page_view', 'search', 'newsletter'].includes(eventName)) {
+        sendJson(response, 400, { error: 'Unknown analytics event.' });
+        return;
+      }
+      appData.analytics.push({
+        event: eventName,
+        path: typeof body.path === 'string' ? body.path.slice(0, 200) : '',
+        createdAt: new Date().toISOString()
+      });
+      appData.analytics = appData.analytics.slice(-5000);
+      await saveAppData();
+      sendJson(response, 200, { received: true });
+      return;
+    }
     response.writeHead(405, { Allow: 'GET' });
     response.end('Method not allowed');
     return;

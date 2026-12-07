@@ -29,6 +29,13 @@ let searchTimeoutId = null;
 let searchController = null;
 let searchRequestId = 0;
 
+fetch(apiBaseUrl ? `${apiBaseUrl}/api/analytics` : '/api/analytics', {
+  method: 'POST',
+  credentials: 'include',
+  headers: { 'Content-Type': 'application/json' },
+  body: JSON.stringify({ event: 'page_view', path: '/' })
+}).catch(() => {});
+
 function getNewsApiUrl() {
   if (apiBaseUrl) return `${apiBaseUrl}/api/news`;
   if (window.location.protocol === 'file:') {

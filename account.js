@@ -7,6 +7,16 @@ const apiBaseUrl = localServerMode ? '' : configuredApiBaseUrl;
 const yearElement = document.querySelector('#year');
 if (yearElement) yearElement.textContent = new Date().getFullYear();
 
+fetch(apiBaseUrl ? `${apiBaseUrl}/api/analytics` : '/api/analytics', {
+  method: 'POST',
+  credentials: 'include',
+  headers: { 'Content-Type': 'application/json' },
+  body: JSON.stringify({
+    event: 'page_view',
+    path: window.location.pathname
+  })
+}).catch(() => {});
+
 async function requestJson(url, options = {}) {
   const requestUrl = apiBaseUrl
     ? `${apiBaseUrl}${url.startsWith('/') ? url : `/${url}`}`
@@ -29,6 +39,66 @@ async function requestJson(url, options = {}) {
 function setFormStatus(element, message, isError = false) {
   element.textContent = message;
   element.classList.toggle('error', isError);
+}
+
+const forgotButton = document.querySelector('#forgot-password');
+const forgotForm = document.querySelector('#forgot-form');
+if (forgotButton && forgotForm) {
+  forgotButton.addEventListener('click', () => {
+    forgotForm.hidden = !forgotForm.hidden;
+    if (!forgotForm.hidden) forgotForm.querySelector('input').focus();
+  });
+  forgotForm.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const submit = forgotForm.querySelector('button[type="submit"]');
+    submit.disabled = true;
+    const email = forgotForm.querySelector('input').value;
+    try {
+      await requestJson('/api/auth/forgot', {
+        method: 'POST',
+        body: JSON.stringify({ email })
+      });
+      setFormStatus(document.querySelector('#account-status'), 'If that account exists, a password reset link has been sent.');
+      forgotForm.reset();
+    } catch (error) {
+      setFormStatus(document.querySelector('#account-status'), error.message, true);
+    } finally {
+      submit.disabled = false;
+    }
+  });
+}
+
+const resetForm = document.querySelector('#reset-form');
+if (resetForm) {
+  resetForm.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const token = new URL(window.location.href).searchParams.get('token');
+    const submit = resetForm.querySelector('button[type="submit"]');
+    submit.disabled = true;
+    const password = document.querySelector('#reset-password').value;
+    try {
+      await requestJson('/api/auth/reset', {
+        method: 'POST',
+        body: JSON.stringify({ token, password })
+      });
+      setFormStatus(document.querySelector('#reset-status'), 'Password updated. You can now sign in.');
+      resetForm.reset();
+    } catch (error) {
+      setFormStatus(document.querySelector('#reset-status'), error.message, true);
+    } finally {
+      submit.disabled = false;
+    }
+  });
+}
+
+const verifyStatus = document.querySelector('#verify-status');
+if (verifyStatus) {
+  const token = new URL(window.location.href).searchParams.get('token');
+  requestJson('/api/auth/verify', {
+    method: 'POST',
+    body: JSON.stringify({ token })
+  }).then(() => setFormStatus(verifyStatus, 'Your email address has been verified.'))
+    .catch((error) => setFormStatus(verifyStatus, error.message, true));
 }
 
 const supportForm = document.querySelector('#support-form');
@@ -139,9 +209,11 @@ if (donationForm) {
   const donationStatus = document.querySelector('#donation-status');
   const donationButton = document.querySelector('#donation-checkout');
   requestJson('/api/donation')
-    .then(({ enabled }) => {
+    .then(({ enabled, mtnNumber }) => {
       if (!enabled) {
-        setFormStatus(donationStatus, 'Mobile Money checkout is not configured yet. The MTN number is +233551539602.');
+        setFormStatus(donationStatus, mtnNumber
+          ? `Mobile Money checkout is not configured yet. Settlement number: ${mtnNumber}.`
+          : 'Mobile Money checkout is not configured yet.');
         return;
       }
       setFormStatus(donationStatus, 'Secure MTN Mobile Money checkout is ready.');

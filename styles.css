@@ -512,6 +512,11 @@ h1, h2, h3 { font-family: var(--serif); font-weight: 400; }
 .primary-action { border: 0; border-radius: 999px; background: var(--accent); color: #09110f; }
 .primary-action:hover { background: #e0ff82; color: #09110f; }
 .secondary-action { border-radius: 999px; }
+.policy-panel { max-width: 800px; padding: 34px; }
+.policy-panel h2 { margin: 28px 0 8px; }
+.policy-panel h2:first-child { margin-top: 0; }
+.policy-panel p { color: var(--muted); line-height: 1.8; }
+.policy-panel a { color: var(--accent); }
 
 @media (max-width: 900px) {
   .container { width: calc(100% - 44px); }

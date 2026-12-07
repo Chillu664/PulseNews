@@ -1,0 +1,7 @@
+User-agent: *
+Allow: /
+Disallow: /account
+Disallow: /reset
+Disallow: /verify
+
+Sitemap: https://pulsenews-phwt.onrender.com/sitemap.xml
